@@ -1,0 +1,44 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - "index.qmd"
+    - "pipelines/**/*.qmd"
+    - "!pipelines/_template/**"
+
+execute:
+  freeze: auto
+  echo: true
+  warning: false
+  message: false
+
+website:
+  title: "Ayda Durubal — Image Analysis Pipelines"
+  description: "Reproducible confocal microscopy image analysis and scientific data extraction pipelines."
+  navbar:
+    left:
+      - text: "Overview"
+        href: index.qmd
+      - text: "Pipelines"
+        menu:
+          - text: "01 — Confocal Inspection & Visualization"
+            href: pipelines/01_confocal_visualization/index.qmd
+          - text: "02 — Preprocessing & Multichannel Segmentation"
+            href: pipelines/02_preprocessing_and_segmentation/index.qmd
+    right:
+      - icon: github
+        href: https://github.com/ayda-durubal/Ayda-Durubal_ImageAnalysis-
+        aria-label: GitHub
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    fig-dpi: 300
+    fig-align: center
+    df-print: paged

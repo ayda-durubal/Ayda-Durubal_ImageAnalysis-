@@ -1,0 +1,120 @@
+{
+  "pipeline_id": "02_preprocessing_and_segmentation",
+  "timestamp_utc": "2026-12-03T18:58:30.556192+00:00",
+  "git_commit": null,
+  "python_version": "3.13.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "package_versions": {
+    "durubal-image-analysis": "0.1.0",
+    "bioio": "4.0.1",
+    "bioio-czi": "5.0.0",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "scikit-image": "0.26.0",
+    "pandas": "3.1.2",
+    "pyarrow": "26.0.1",
+    "tifffile": "2026.11.26"
+  },
+  "config": {
+    "pipeline_id": "02_preprocessing_and_segmentation",
+    "title": "02 — Channel-Specific Preprocessing & Multichannel Segmentation",
+    "input": {
+      "images_dir": "Images",
+      "glob": "*.czi",
+      "filename_pattern": "^(?P<animal_id>[^_]+)_(?P<timepoint>[^_]+)_(?P<model>[^_]+)_(?P<level>[^_]+)_(?P<region>[^_.]+)$"
+    },
+    "preprocess": {
+      "z_projection": "max"
+    },
+    "segmentation": {
+      "DAPI-T1": {
+        "type": "nuclei_watershed",
+        "threshold_method": "otsu",
+        "gaussian_sigma_um": 0.3,
+        "min_area_um2": 12.0,
+        "hole_area_um2": 20.0,
+        "min_peak_distance_um": 4.0,
+        "clear_border": false
+      },
+      "tdTom-T2": {
+        "type": "binary_area",
+        "bg_subtraction": {
+          "enabled": true,
+          "method": "gaussian",
+          "radius_um": 12.0
+        },
+        "threshold_method": "li",
+        "gaussian_sigma_um": 0.2,
+        "min_area_um2": 1.0,
+        "hole_area_um2": 1.5
+      },
+      "AF647-T1": {
+        "type": "binary_area",
+        "bg_subtraction": {
+          "enabled": true,
+          "method": "gaussian",
+          "radius_um": 6.0
+        },
+        "threshold_method": "otsu",
+        "gaussian_sigma_um": 0.15,
+        "min_area_um2": 0.5,
+        "hole_area_um2": 0.5
+      },
+      "AF488-T3": {
+        "type": "binary_area",
+        "bg_subtraction": {
+          "enabled": true,
+          "method": "gaussian",
+          "radius_um": 2.5
+        },
+        "threshold_method": "yen",
+        "gaussian_sigma_um": 0.12,
+        "min_area_um2": 0.08,
+        "hole_area_um2": 0.0
+      }
+    },
+    "qc": {
+      "scale_bar_um": 20.0,
+      "demo_sample": "Td016_7D_MCAO_L1_Peri.czi"
+    },
+    "extraction": {
+      "formats": [
+        "parquet",
+        "csv"
+      ],
+      "table_stem": "segmentation_qc_summary"
+    },
+    "output": {
+      "root_dir": "outputs"
+    }
+  },
+  "inputs": [
+    {
+      "filename": "Td012_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117894144
+    },
+    {
+      "filename": "Td016_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117895392
+    },
+    {
+      "filename": "Td018_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117898496
+    },
+    {
+      "filename": "Td022_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 151456192
+    },
+    {
+      "filename": "Td025_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 134668768
+    },
+    {
+      "filename": "Td027_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 151456832
+    }
+  ],
+  "extra": {
+    "n_images_segmented": 6
+  }
+}

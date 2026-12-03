@@ -1,0 +1,80 @@
+{
+  "pipeline_id": "01_confocal_visualization",
+  "timestamp_utc": "2026-12-03T18:27:58.585148+00:00",
+  "git_commit": null,
+  "python_version": "3.13.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "package_versions": {
+    "durubal-image-analysis": "0.1.0",
+    "bioio": "4.0.1",
+    "bioio-czi": "5.0.0",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "scikit-image": "0.26.0",
+    "pandas": "3.1.2",
+    "pyarrow": "26.0.1",
+    "tifffile": "2026.11.26"
+  },
+  "config": {
+    "pipeline_id": "01_confocal_visualization",
+    "title": "01 — Multichannel Confocal Inspection & Visualization",
+    "input": {
+      "images_dir": "Images",
+      "glob": "*.czi",
+      "filename_pattern": "^(?P<animal_id>[^_]+)_(?P<timepoint>[^_]+)_(?P<model>[^_]+)_(?P<level>[^_]+)_(?P<region>[^_.]+)$"
+    },
+    "channels": {
+      "names_override": null,
+      "z_comparison_channel": "tdTom-T2"
+    },
+    "preprocess": {
+      "z_projection": "max"
+    },
+    "qc": {
+      "scale_bar_um": 20.0,
+      "representative_samples": [
+        "Td016_7D_MCAO_L1_Peri.czi",
+        "Td022_14D_MCAO_L1_Peri.czi"
+      ]
+    },
+    "extraction": {
+      "formats": [
+        "parquet",
+        "csv"
+      ],
+      "table_stem": "image_inventory"
+    },
+    "output": {
+      "root_dir": "outputs"
+    }
+  },
+  "inputs": [
+    {
+      "filename": "Td012_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117894144
+    },
+    {
+      "filename": "Td016_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117895392
+    },
+    {
+      "filename": "Td018_7D_MCAO_L1_Peri.czi",
+      "size_bytes": 117898496
+    },
+    {
+      "filename": "Td022_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 151456192
+    },
+    {
+      "filename": "Td025_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 134668768
+    },
+    {
+      "filename": "Td027_14D_MCAO_L1_Peri.czi",
+      "size_bytes": 151456832
+    }
+  ],
+  "extra": {
+    "n_images_audited": 6
+  }
+}

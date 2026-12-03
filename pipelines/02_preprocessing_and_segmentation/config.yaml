@@ -1,0 +1,66 @@
+pipeline_id: 02_preprocessing_and_segmentation
+title: "02 — Channel-Specific Preprocessing & Multichannel Segmentation"
+
+input:
+  images_dir: "Images"
+  glob: "*.czi"
+  filename_pattern: "^(?P<animal_id>[^_]+)_(?P<timepoint>[^_]+)_(?P<model>[^_]+)_(?P<level>[^_]+)_(?P<region>[^_.]+)$"
+
+preprocess:
+  z_projection: "max"   # MIP for 2D morphological mask generation
+
+# All spatial parameters are defined in physical units (µm / µm²) so Td012 (0.078 µm/px)
+# and Td016–Td027 (0.039 µm/px) are filtered at the exact same biological scale.
+segmentation:
+  DAPI-T1:
+    type: "nuclei_watershed"
+    threshold_method: "otsu"
+    gaussian_sigma_um: 0.30
+    min_area_um2: 12.0
+    hole_area_um2: 20.0
+    min_peak_distance_um: 4.0
+    clear_border: false
+
+  tdTom-T2:
+    type: "binary_area"
+    bg_subtraction:
+      enabled: true
+      method: "gaussian"
+      radius_um: 12.0
+    threshold_method: "li"
+    gaussian_sigma_um: 0.20
+    min_area_um2: 1.0
+    hole_area_um2: 1.5
+
+  AF647-T1:
+    type: "binary_area"
+    bg_subtraction:
+      enabled: true
+      method: "gaussian"
+      radius_um: 6.0
+    threshold_method: "otsu"
+    gaussian_sigma_um: 0.15
+    min_area_um2: 0.5
+    hole_area_um2: 0.5
+
+  AF488-T3:
+    type: "binary_area"
+    bg_subtraction:
+      enabled: true
+      method: "gaussian"
+      radius_um: 2.5
+    threshold_method: "yen"
+    gaussian_sigma_um: 0.12
+    min_area_um2: 0.08
+    hole_area_um2: 0.0
+
+qc:
+  scale_bar_um: 20.0
+  demo_sample: "Td016_7D_MCAO_L1_Peri.czi"
+
+extraction:
+  formats: ["parquet", "csv"]
+  table_stem: "segmentation_qc_summary"
+
+output:
+  root_dir: "outputs"

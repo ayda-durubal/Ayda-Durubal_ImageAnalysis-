@@ -1,0 +1,50 @@
+{
+  "image_id": {
+    "unit": "string",
+    "description": "Source CZI filename stem"
+  },
+  "animal_id": {
+    "unit": "string",
+    "description": "Subject/mouse identifier"
+  },
+  "timepoint": {
+    "unit": "string",
+    "description": "Experimental timepoint post-MCAO (7D, 14D)"
+  },
+  "model": {
+    "unit": "string",
+    "description": "Injury model (MCAO)"
+  },
+  "level": {
+    "unit": "string",
+    "description": "Anatomical section level (L1)"
+  },
+  "region": {
+    "unit": "string",
+    "description": "Anatomical region of interest (Peri = peri-infarct)"
+  },
+  "n_channels": {
+    "unit": "count",
+    "description": "Number of fluorescence channels"
+  },
+  "n_z": {
+    "unit": "slices",
+    "description": "Number of optical Z-sections in stack"
+  },
+  "px_xy_um": {
+    "unit": "µm/px",
+    "description": "Lateral pixel size in micrometers"
+  },
+  "z_step_um": {
+    "unit": "µm",
+    "description": "Axial spacing between consecutive Z-slices"
+  },
+  "fov_um": {
+    "unit": "µm",
+    "description": "Physical width of field of view"
+  },
+  "z_depth_um": {
+    "unit": "µm",
+    "description": "Total axial span of Z-stack"
+  }
+}

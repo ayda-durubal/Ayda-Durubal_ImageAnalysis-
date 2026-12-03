@@ -1,0 +1,46 @@
+{
+  "image_id": {
+    "unit": "string",
+    "description": "Source CZI filename stem"
+  },
+  "animal_id": {
+    "unit": "string",
+    "description": "Subject/mouse identifier"
+  },
+  "timepoint": {
+    "unit": "string",
+    "description": "Experimental timepoint post-MCAO (7D, 14D)"
+  },
+  "px_xy_um": {
+    "unit": "µm/px",
+    "description": "Lateral pixel calibration"
+  },
+  "fov_area_mm2": {
+    "unit": "mm^2",
+    "description": "Physical field-of-view area in square millimeters"
+  },
+  "nuclei_count": {
+    "unit": "count",
+    "description": "Watershed-segmented DAPI nuclei count in FOV"
+  },
+  "nuclei_density_per_mm2": {
+    "unit": "nuclei/mm^2",
+    "description": "Scale-normalized nuclear density"
+  },
+  "dapi_t1_area_pct": {
+    "unit": "%",
+    "description": "Percentage of FOV covered by DAPI-positive nuclei"
+  },
+  "tdtom_t2_area_pct": {
+    "unit": "%",
+    "description": "Percentage of FOV covered by tdTom-positive territory"
+  },
+  "af647_t1_area_pct": {
+    "unit": "%",
+    "description": "Percentage of FOV covered by AF647-positive structures"
+  },
+  "af488_t3_area_pct": {
+    "unit": "%",
+    "description": "Percentage of FOV covered by AF488-positive puncta"
+  }
+}

@@ -1,0 +1,329 @@
+---
+title: "02 — Channel-Specific Preprocessing & Multichannel Segmentation"
+subtitle: "Physical-scale filtering, background subtraction, algorithm comparison, Watershed nuclear separation, and visual QC across all 4 confocal channels"
+author: "Ayda Durubal"
+date: today
+format:
+  html:
+    code-fold: show
+    code-summary: "Toggle code"
+---
+
+## 1. From Visual Exploration to Validated Masks
+
+In [Pipeline 01](../01_confocal_visualization/index.qmd), our metadata and histogram audit uncovered three facts that directly govern how we must preprocess and segment these stacks:
+
+1. **Physical calibration varies across images:** `Td012` has `0.078 µm/px` (`159.7 µm` FOV), while `Td016–Td027` have `0.039 µm/px` (`79.9 µm` FOV). Therefore, **every spatial parameter** (smoothing sigma, background radius, minimum object size, Watershed peak spacing) must be declared in **physical units (`µm` / `µm²`)** and converted to pixels per image.
+2. **Each channel has distinct signal-to-noise and morphology:**
+   - **`DAPI-T1`**: bright, compact cell nuclei — requires **instance segmentation** (splitting touching nuclei with Watershed) to count cells reliably.
+   - **`tdTom-T2`**: bright somata plus dim, finely arborized processes — standard Otsu thresholding tends to drop thin branches, whereas **Li minimum cross-entropy** captures low-intensity arborization.
+   - **`AF647-T1`**: discrete bright structures on moderate background (`P99 = 13`) — benefits from smooth **background subtraction** before Otsu thresholding.
+   - **`AF488-T3`**: sparse, low-intensity puncta (`P99 = 5`) — requires tight **local background subtraction** and a sparse-foreground threshold (**Yen**).
+3. **Never quantify on display-stretched images:** Preprocessing here is used *only* to build clean binary/instance masks; quantitative intensity extraction in Phase 3 will still read from the raw, un-stretched intensities.
+
+::: {.callout-note}
+### Key `durubal` Functions Introduced in Phase 2
+
+| Function | Module | Role in this pipeline |
+|---|---|---|
+| `um_to_px()` / `um2_to_px()` | `durubal.segmentation` | Converts biological lengths (`µm`) and areas (`µm²`) into exact pixel units for each image's own `pixel_size_um`. |
+| `subtract_background()` | `durubal.preprocess` | Estimates and removes low-frequency illumination/autofluorescence background (Gaussian or White Top-Hat), clipping negatives at `0`. |
+| `compare_thresholds()` | `durubal.segmentation` | Runs `Otsu`, `Li`, `Triangle`, and `Yen` on the same channel so algorithmic choice is backed by visual evidence. |
+| `segment_nuclei_watershed()` | `durubal.segmentation` | Full nuclear instance pipeline: physical Gaussian smoothing → threshold → hole filling → Euclidean distance transform → Watershed splitting → minimum-area filtering. |
+| `threshold_channel()` & `clean_binary_mask()` | `durubal.segmentation` | Generates and cleans 2D binary masks for non-nuclear channels using physical size thresholds. |
+| `plot_preprocessing_comparison()` | `durubal.qc` | Side-by-side raw vs. background-subtracted visual check. |
+| `plot_threshold_comparison()` | `durubal.qc` | Side-by-side contour overlays of candidate thresholding algorithms with threshold value and `% area`. |
+| `plot_multichannel_segmentation_qc()` | `durubal.qc` | 4-panel QC figure overlaying all 4 segmented channels on each sample with calibrated `µm` scale bars. |
+:::
+
+---
+
+## 2. Loading Configuration & Demo Stack
+
+All physical-unit parameters (`µm` and `µm²`) are loaded from [`config.yaml`](config.yaml). We first inspect preprocessing and algorithm choices on a representative `7D` stack (`Td016_7D_MCAO_L1_Peri.czi`) before scaling to the full 6-image cohort.
+
+```{python}
+from pathlib import Path
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+# Import Phase 1 + Phase 2 scientific building blocks from `durubal`
+from durubal import (
+    clean_binary_mask,
+    compare_thresholds,
+    export_table,
+    load_confocal_image,
+    load_config,
+    parse_filename_metadata,
+    plot_multichannel_segmentation_qc,
+    plot_preprocessing_comparison,
+    plot_threshold_comparison,
+    segment_nuclei_watershed,
+    subtract_background,
+    threshold_channel,
+    um2_to_px,
+    um_to_px,
+    write_column_dictionary,
+    write_run_metadata,
+    z_project,
+)
+
+# 1. Load pipeline config and prepare outputs/02_preprocessing_and_segmentation/
+cfg = load_config(Path("config.yaml"))
+cfg.paths.ensure_output_dirs()
+input_files = cfg.discover_inputs()
+
+# 2. Load the representative sample for step-by-step methodological justification
+demo_name = cfg.qc.get("demo_sample", input_files[0].name)
+demo_path = next((p for p in input_files if p.name == demo_name), input_files[0])
+demo_img = load_confocal_image(demo_path)
+
+# 3. Create 2D MIP planes (C, Y, X) for mask generation
+proj_method = cfg.preprocess.get("z_projection", "max")
+demo_proj = z_project(demo_img.data, method=proj_method)
+demo_channels = {name: demo_proj[i] for i, name in enumerate(demo_img.channel_names)}
+
+print(f"Loaded demo image : {demo_path.name}")
+print(f"Pixel calibration : xy = {demo_img.pixel_size_um.x:.5f} µm/px, z = {demo_img.pixel_size_um.z} µm")
+print(f"Example conversion: 12 µm² minimum nuclear area = {um2_to_px(12.0, demo_img.pixel_size_um)} px on this image")
+```
+
+---
+
+## 3. Channel-Specific Background Subtraction (`AF488-T3` & `AF647-T1`)
+
+In low-signal channels (`AF488-T3` has `P99 = 5`), uneven diffuse background can cause global thresholds to misclassify whole image quadrants as foreground.
+
+- **`um_to_px(radius_um, pixel_size_um)`** translates a physical background scale (e.g. `2.5 µm` for puncta in `AF488-T3`, `6.0 µm` for larger structures in `AF647-T1`) into the right pixel radius for each image.
+- **`subtract_background(plane, method="gaussian", radius=radius_px)`** estimates the smooth low-frequency background via a wide Gaussian blur and subtracts it from the projection, leaving local foreground signal crisp against a flat zero baseline.
+
+```{python}
+scale_bar_um = float(cfg.qc.get("scale_bar_um", 20.0))
+
+# Demonstrate background subtraction on the two low-dynamic-range channels
+for ch_name in ("AF647-T1", "AF488-T3"):
+    ch_cfg = cfg.segmentation[ch_name]
+    bg_cfg = ch_cfg["bg_subtraction"]
+
+    # Convert physical background radius (µm) to pixels using this image's calibration
+    radius_px = um_to_px(float(bg_cfg["radius_um"]), demo_img.pixel_size_um)
+
+    # Subtract smooth illumination/autofluorescence background (non-negative float32)
+    raw_plane = demo_channels[ch_name]
+    bg_sub = subtract_background(raw_plane, method=bg_cfg["method"], radius=radius_px)
+
+    # Visual side-by-side comparison before thresholding
+    fig = plot_preprocessing_comparison(
+        raw_plane,
+        bg_sub,
+        channel_name=ch_name,
+        pixel_size_x_um=demo_img.pixel_size_um.x,
+        scale_bar_um=scale_bar_um,
+        title=f"{demo_path.stem} — Background Subtraction ({ch_name}, radius={bg_cfg['radius_um']} µm)",
+        save_path=cfg.paths.qc_dir / f"{demo_path.stem}_{ch_name}_bg_comparison.png",
+    )
+    plt.show()
+    plt.close(fig)
+```
+
+---
+
+## 4. Justifying Thresholding Algorithms Visually (`compare_thresholds`)
+
+Choosing a thresholding algorithm should never be a black box. Here we use **`compare_thresholds()`** and **`plot_threshold_comparison()`** to evaluate four classical parameter-free algorithms (`Otsu`, `Li`, `Triangle`, `Yen`) side by side on two contrasting morphologies:
+
+1. **`tdTom-T2` (arborized glial-like processes):** Notice how `Otsu` captures only the brightest soma cores, whereas **`Li`** (minimum cross-entropy) faithfully preserves the dim, branching processes without flooding the background.
+2. **`AF488-T3` (sparse puncta after background subtraction):** Notice how `Li` and `Triangle` over-segment residual background noise, whereas **`Yen`** isolates the discrete bright puncta cleanly.
+
+```{python}
+# Compare automatic thresholding methods on two contrasting biological morphologies
+for ch_name in ("tdTom-T2", "AF488-T3"):
+    ch_cfg = cfg.segmentation[ch_name]
+    plane = demo_channels[ch_name]
+
+    # Apply the configured background subtraction prior to comparing thresholds
+    bg_cfg = ch_cfg.get("bg_subtraction", {})
+    if bg_cfg.get("enabled", False):
+        r_px = um_to_px(float(bg_cfg["radius_um"]), demo_img.pixel_size_um)
+        plane = subtract_background(plane, method=bg_cfg["method"], radius=r_px)
+
+    # Convert physical smoothing sigma (µm) to pixels
+    sigma_px = um_to_px(float(ch_cfg["gaussian_sigma_um"]), demo_img.pixel_size_um)
+
+    # Run Otsu, Li, Triangle, and Yen on the exact same preprocessed plane
+    candidates = compare_thresholds(
+        plane,
+        methods=("otsu", "li", "triangle", "yen"),
+        gaussian_sigma=sigma_px,
+    )
+
+    fig = plot_threshold_comparison(
+        demo_channels[ch_name],
+        candidates,
+        pixel_size_x_um=demo_img.pixel_size_um.x,
+        scale_bar_um=scale_bar_um,
+        title=f"{demo_path.stem} ({ch_name}) — Threshold Algorithm Comparison",
+        save_path=cfg.paths.qc_dir / f"{demo_path.stem}_{ch_name}_threshold_comparison.png",
+    )
+    plt.show()
+    plt.close(fig)
+```
+
+---
+
+## 5. Full Cohort Segmentation & Visual QC (All 6 Samples, All 4 Channels)
+
+Now we wrap our channel-specific logic into a clean helper function `segment_all_channels()` and execute it across all 6 `.czi` stacks (`7D` and `14D`):
+
+- **`DAPI-T1`** → **`segment_nuclei_watershed()`**: smooths (`0.30 µm`), thresholds with Otsu, fills dark nucleoli (`≤ 20 µm²`), removes debris (`< 12 µm²`), and splits touching nuclei using distance-transform **Watershed** (`min_peak_distance = 4.0 µm`).
+- **`tdTom-T2`**, **`AF647-T1`**, **`AF488-T3`** → **`subtract_background()`** + **`threshold_channel()`** + **`clean_binary_mask()`** using each channel's validated algorithm (`Li`, `Otsu`, `Yen`) and physical minimum area (`µm²`).
+- Every sample's 4-panel contour overlay is saved via **`plot_multichannel_segmentation_qc()`**, and its masks are saved locally in `outputs/02_preprocessing_and_segmentation/masks/` (`.npz`, excluded from Git) for reuse in Phase 3.
+
+```{python}
+def segment_all_channels(img, seg_cfg: dict) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, float]]:
+    """Run channel-specific preprocessing and segmentation on one calibrated ConfocalImage."""
+    proj = z_project(img.data, method=cfg.preprocess.get("z_projection", "max"))
+    channels_2d = {name: proj[i] for i, name in enumerate(img.channel_names)}
+    masks: dict[str, np.ndarray] = {}
+    thresholds: dict[str, float] = {}
+
+    for ch_name, raw_plane in channels_2d.items():
+        params = seg_cfg[ch_name]
+
+        if params["type"] == "nuclei_watershed":
+            # Instance segmentation for DAPI nuclei (splits touching nuclei via Watershed)
+            labels, thr = segment_nuclei_watershed(
+                raw_plane,
+                pixel_size_um=img.pixel_size_um,
+                threshold_method=params["threshold_method"],
+                gaussian_sigma_um=float(params["gaussian_sigma_um"]),
+                min_area_um2=float(params["min_area_um2"]),
+                hole_area_um2=float(params["hole_area_um2"]),
+                min_peak_distance_um=float(params["min_peak_distance_um"]),
+                clear_border=bool(params.get("clear_border", False)),
+            )
+            masks[ch_name] = labels
+            thresholds[ch_name] = thr
+        else:
+            # Binary area segmentation for markers/processes/puncta
+            working = raw_plane
+            bg_cfg = params.get("bg_subtraction", {})
+            if bg_cfg.get("enabled", False):
+                r_px = um_to_px(float(bg_cfg["radius_um"]), img.pixel_size_um)
+                working = subtract_background(working, method=bg_cfg["method"], radius=r_px)
+
+            sigma_px = um_to_px(float(params["gaussian_sigma_um"]), img.pixel_size_um)
+            raw_mask, thr = threshold_channel(
+                working,
+                method=params["threshold_method"],
+                gaussian_sigma=sigma_px,
+            )
+
+            # Convert physical size filters (µm²) to this image's pixel area
+            min_px = um2_to_px(float(params["min_area_um2"]), img.pixel_size_um)
+            hole_px = (
+                um2_to_px(float(params["hole_area_um2"]), img.pixel_size_um)
+                if float(params.get("hole_area_um2", 0.0)) > 0
+                else 0
+            )
+            masks[ch_name] = clean_binary_mask(raw_mask, min_size_px=min_px, hole_area_px=hole_px)
+            thresholds[ch_name] = thr
+
+    return channels_2d, masks, thresholds
+
+
+qc_rows = []
+
+# Run the validated segmentation pipeline on every .czi file in the cohort
+for path in input_files:
+    img = load_confocal_image(path)
+    meta = parse_filename_metadata(path, cfg.filename_pattern)
+    channels_2d, masks, thresholds = segment_all_channels(img, cfg.segmentation)
+
+    # Save compressed masks locally for Phase 3 (excluded from Git via .gitignore)
+    np.savez_compressed(cfg.paths.masks_dir / f"{meta['image_id']}_masks.npz", **masks)
+
+    # Compute physical FOV area (mm²) to normalize nuclear counts across magnifications
+    h_px, w_px = channels_2d["DAPI-T1"].shape
+    fov_area_um2 = h_px * w_px * img.pixel_size_um.pixel_area_um2
+    fov_area_mm2 = fov_area_um2 / 1e6
+    n_nuclei = int(masks["DAPI-T1"].max())
+
+    # Record per-image QC summary metrics
+    row = {
+        "image_id": meta["image_id"],
+        "animal_id": meta.get("animal_id"),
+        "timepoint": meta.get("timepoint"),
+        "px_xy_um": round(img.pixel_size_um.x, 5),
+        "fov_area_mm2": round(fov_area_mm2, 6),
+        "nuclei_count": n_nuclei,
+        "nuclei_density_per_mm2": round(n_nuclei / fov_area_mm2, 1),
+    }
+    for ch_name, mask in masks.items():
+        safe = ch_name.lower().replace("-", "_")
+        row[f"{safe}_area_pct"] = round(float(np.mean(mask > 0) * 100.0), 3)
+        row[f"{safe}_threshold"] = round(float(thresholds[ch_name]), 3)
+    qc_rows.append(row)
+
+    # Plot 4-panel visual QC contour overlay and save at 300 dpi
+    fig = plot_multichannel_segmentation_qc(
+        channels_2d,
+        masks,
+        pixel_size_x_um=img.pixel_size_um.x,
+        scale_bar_um=scale_bar_um,
+        title=f"{meta['image_id']} ({meta.get('timepoint', '')}) — Multichannel Segmentation QC",
+        save_path=cfg.paths.qc_dir / f"{meta['image_id']}_segmentation_qc.png",
+    )
+    plt.show()
+    plt.close(fig)
+
+qc_summary_df = pd.DataFrame(qc_rows)
+qc_summary_df
+```
+
+---
+
+## 6. Exporting Segmentation QC Summary & Provenance
+
+Finally, we export the per-image segmentation QC summary table (`.parquet` + `.csv`) along with `run_metadata.json` and `column_dictionary.json`. Notice how normalizing nuclear count by each image's physical `fov_area_mm2` (`nuclei_density_per_mm2`) makes `Td012` (which has a `4×` larger physical field of view) directly comparable with `Td016–Td027`!
+
+```{python}
+# 1. Export tidy QC summary table in Parquet (typed) and CSV (human-readable)
+written = export_table(
+    qc_summary_df,
+    tables_dir=cfg.paths.tables_dir,
+    stem=cfg.extraction.get("table_stem", "segmentation_qc_summary"),
+    formats=tuple(cfg.extraction.get("formats", ["parquet", "csv"])),
+)
+
+# 2. Save exact configuration, package versions, and input inventory
+write_run_metadata(
+    metadata_dir=cfg.paths.metadata_dir,
+    pipeline_id=cfg.pipeline_id,
+    config_dict=cfg.raw,
+    input_files=input_files,
+    repo_root=cfg.paths.repo_root,
+    extra={"n_images_segmented": int(len(qc_summary_df))},
+)
+
+# 3. Document units and definitions for downstream analysis
+write_column_dictionary(
+    metadata_dir=cfg.paths.metadata_dir,
+    columns={
+        "image_id": {"unit": "string", "description": "Source CZI filename stem"},
+        "animal_id": {"unit": "string", "description": "Subject/mouse identifier"},
+        "timepoint": {"unit": "string", "description": "Experimental timepoint post-MCAO (7D, 14D)"},
+        "px_xy_um": {"unit": "µm/px", "description": "Lateral pixel calibration"},
+        "fov_area_mm2": {"unit": "mm^2", "description": "Physical field-of-view area in square millimeters"},
+        "nuclei_count": {"unit": "count", "description": "Watershed-segmented DAPI nuclei count in FOV"},
+        "nuclei_density_per_mm2": {"unit": "nuclei/mm^2", "description": "Scale-normalized nuclear density"},
+        "dapi_t1_area_pct": {"unit": "%", "description": "Percentage of FOV covered by DAPI-positive nuclei"},
+        "tdtom_t2_area_pct": {"unit": "%", "description": "Percentage of FOV covered by tdTom-positive territory"},
+        "af647_t1_area_pct": {"unit": "%", "description": "Percentage of FOV covered by AF647-positive structures"},
+        "af488_t3_area_pct": {"unit": "%", "description": "Percentage of FOV covered by AF488-positive puncta"},
+    },
+)
+
+print("Exported tables:", {k: str(v.name) for k, v in written.items()})
+```

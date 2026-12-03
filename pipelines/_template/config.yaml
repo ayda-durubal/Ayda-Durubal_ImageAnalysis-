@@ -1,0 +1,38 @@
+pipeline_id: template_confocal
+title: "Template — Confocal Image Analysis Pipeline"
+
+input:
+  images_dir: "Images"
+  glob: "*.czi"
+  # Matches e.g. Td012_7D_MCAO_L1_Peri.czi
+  filename_pattern: "^(?P<animal_id>[^_]+)_(?P<timepoint>[^_]+)_(?P<model>[^_]+)_(?P<level>[^_]+)_(?P<region>[^_.]+)$"
+
+channels:
+  # Override with biological marker names once inspected (e.g. ["DAPI", "IBA1", "GFAP"])
+  names_override: null
+  segmentation_channel: 0
+
+preprocess:
+  z_projection: "max"   # max | mean | sum
+  background_subtraction:
+    enabled: false
+    method: "gaussian"  # gaussian | white_tophat | percentile
+    radius: 25.0
+
+segmentation:
+  method: "otsu"        # otsu | li | yen | triangle | manual
+  manual_threshold: null
+  gaussian_sigma: 1.0
+  min_size_px: 25
+  hole_area_px: 0
+  clear_border: true
+
+extraction:
+  formats: ["parquet", "csv"]
+  table_stem: "object_features"
+
+qc:
+  scale_bar_um: 50.0
+
+output:
+  root_dir: "outputs"

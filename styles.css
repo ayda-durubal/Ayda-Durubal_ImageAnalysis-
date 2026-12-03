@@ -1,0 +1,18 @@
+/* Subtle scientific report styling for Quarto HTML output */
+body {
+  line-height: 1.65;
+}
+
+.quarto-figure {
+  margin-top: 1.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.figure-caption {
+  font-size: 0.9rem;
+  color: #555;
+}
+
+table {
+  font-size: 0.92rem;
+}

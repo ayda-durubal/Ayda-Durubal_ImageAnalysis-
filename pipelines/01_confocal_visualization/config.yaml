@@ -1,0 +1,29 @@
+pipeline_id: 01_confocal_visualization
+title: "01 — Multichannel Confocal Inspection & Visualization"
+
+input:
+  images_dir: "Images"
+  glob: "*.czi"
+  # Matches e.g. Td012_7D_MCAO_L1_Peri.czi
+  filename_pattern: "^(?P<animal_id>[^_]+)_(?P<timepoint>[^_]+)_(?P<model>[^_]+)_(?P<level>[^_]+)_(?P<region>[^_.]+)$"
+
+channels:
+  # Keep native CZI fluorophore labels until biological marker mapping is finalized
+  names_override: null
+  z_comparison_channel: "tdTom-T2"
+
+preprocess:
+  z_projection: "max"   # max (MIP) for qualitative morphological visualization
+
+qc:
+  scale_bar_um: 20.0
+  representative_samples:
+    - "Td016_7D_MCAO_L1_Peri.czi"
+    - "Td022_14D_MCAO_L1_Peri.czi"
+
+extraction:
+  formats: ["parquet", "csv"]
+  table_stem: "image_inventory"
+
+output:
+  root_dir: "outputs"

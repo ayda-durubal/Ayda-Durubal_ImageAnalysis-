@@ -1,0 +1,332 @@
+---
+title: "01 — Multichannel Confocal Inspection & Visualization"
+subtitle: "Metadata auditing, intensity quality control, Z-projection strategy, and colorblind-safe visualization of Zeiss `.czi` stacks"
+author: "Ayda Durubal"
+date: today
+format:
+  html:
+    code-fold: show
+    code-summary: "Toggle code"
+---
+
+## 1. Why Start with Visual Inspection & Metadata Auditing?
+
+Before applying any filter, threshold, or segmentation algorithm to fluorescence microscopy data, a reproducible bioimage pipeline must answer four foundational questions:
+
+1. **Are all images physically comparable?** (Same magnification / `µm/px`, same Z-step, same bit depth, same number of Z-slices?)
+2. **Is the dynamic range healthy?** (Are pixels clipped/saturated at the upper limit of the detector, or is signal buried in background noise?)
+3. **How should 3D confocal Z-stacks be projected for inspection vs. quantification?**
+4. **How do we display multichannel fluorescence clearly without distorting the underlying measurements?**
+
+In this tutorial notebook, we walk through these decisions step by step on a cohort of 4-channel Zeiss confocal Z-stacks acquired in the peri-infarct region (`L1_Peri`) of an **MCAO** (middle cerebral artery occlusion) model at **7 days (`7D`)** and **14 days (`14D`)** post-injury.
+
+::: {.callout-note}
+### Design Decision: Reusable Package (`src/durubal/`) + Narrative Tutorial
+To keep scientific notebooks clean and avoid copy-pasting boilerplate across exercises, core functions live in the local Python package `src/durubal/` and all run parameters live in [`config.yaml`](config.yaml). Below is a quick map of the main `durubal` functions used in this tutorial:
+
+| Function | Module | Role in the pipeline |
+|---|---|---|
+| `load_config()` | `durubal.config` | Reads `config.yaml`, resolves repo paths (`Images/`, `outputs/`), and avoids hardcoded parameters. |
+| `inspect_image_metadata()` | `durubal.io` | Reads Zeiss `.czi` XML headers (dimensions, channels, `µm/px`) **without** loading full pixel volumes into RAM. |
+| `parse_filename_metadata()` | `durubal.config` | Extracts structured experimental factors (`animal_id`, `timepoint`, `model`, `level`, `region`) from each filename using regex. |
+| `load_confocal_image()` | `durubal.io` | Loads a `.czi` stack into a standardized 4D `(C, Z, Y, X)` `ConfocalImage` object together with its physical voxel calibration (`PixelSizeUm`). |
+| `z_project()` | `durubal.preprocess` | Collapses a 3D/4D Z-stack along the `Z` axis using `max` (MIP), `mean`, or `sum` while preserving raw intensity values. |
+| `plot_channel_histograms()` | `durubal.qc` | Computes raw voxel intensity histograms (log scale) and reports the percentage of saturated pixels per channel. |
+| `plot_z_projection_comparison()` | `durubal.qc` | Displays a single mid-Z plane next to `Max (MIP)` and `Mean` projections to justify the projection choice visually. |
+| `plot_multichannel_qc()` | `durubal.qc` | Renders each channel in grayscale alongside a colorblind-safe composite merge (Cyan/Magenta/Yellow/White) and a calibrated `µm` scale bar. |
+| `export_table()` / `write_run_metadata()` | `durubal.extract` / `durubal.provenance` | Saves tidy `.parquet`/`.csv` outputs and full execution provenance (`run_metadata.json`, `column_dictionary.json`) for downstream statistical analysis. |
+:::
+
+---
+
+## 2. Loading Configuration & Discovering Raw `.czi` Stacks
+
+Raw microscope files stay untouched in `Images/` (read-only and excluded from Git).
+
+- **`load_config(Path("config.yaml"))`** parses all settings for this pipeline and automatically locates the repository root (`pyproject.toml`) so paths work identically on any machine.
+- **`cfg.paths.ensure_output_dirs()`** creates the standardized output subfolders (`tables/`, `qc/`, `metadata/`, `masks/`) for this pipeline ID.
+- **`cfg.discover_inputs()`** returns a sorted list of all `.czi` files matching the glob pattern in `config.yaml`.
+
+```{python}
+from pathlib import Path
+import matplotlib.pyplot as plt
+import pandas as pd
+
+# Import the reusable scientific image-analysis helpers from our local package `durubal`
+from durubal import (
+    export_table,
+    get_channel,
+    inspect_image_metadata,
+    load_confocal_image,
+    load_config,
+    parse_filename_metadata,
+    plot_channel_histograms,
+    plot_multichannel_qc,
+    plot_z_projection_comparison,
+    write_column_dictionary,
+    write_run_metadata,
+    z_project,
+)
+
+# 1. Load pipeline parameters and resolve repository paths from config.yaml
+cfg = load_config(Path("config.yaml"))
+
+# 2. Ensure standardized output directories exist (tables/, qc/, metadata/, masks/)
+cfg.paths.ensure_output_dirs()
+
+# 3. Discover all raw Zeiss .czi files in Images/ (read-only)
+input_files = cfg.discover_inputs()
+
+print(f"Pipeline ID : {cfg.pipeline_id}")
+print(f"CZI files   : {len(input_files)}")
+for f in input_files:
+    print(f"  - {f.name}")
+```
+
+---
+
+## 3. Automated Metadata Audit (Without Loading Pixel Volumes)
+
+Opening full confocal stacks (~110–145 MB each) just to check dimensions wastes RAM and time. Here we combine two lightweight functions:
+
+- **`inspect_image_metadata(path)`** uses `bioio-czi` to read only the embedded Zeiss XML header (dimensions `T, C, Z, Y, X`, bit depth `dtype`, channel/fluorophore labels, and physical voxel size `pixel_size_um`).
+- **`parse_filename_metadata(path, pattern)`** applies the named regular expression defined in `config.yaml` to turn filenames like `Td012_7D_MCAO_L1_Peri.czi` into tidy experimental columns (`animal_id`, `timepoint`, `model`, `level`, `region`).
+
+```{python}
+records = []
+
+# Loop through each .czi file and audit its header metadata without loading pixel arrays
+for path in input_files:
+    # Read embedded microscope metadata (fast: header-only)
+    meta = inspect_image_metadata(path)
+
+    # Extract experimental variables encoded in the filename
+    parsed = parse_filename_metadata(path, cfg.filename_pattern)
+
+    dims = meta["dims"]
+    px_x = meta["pixel_size_um"]["x"]  # Lateral pixel width (µm/px)
+    px_z = meta["pixel_size_um"]["z"]  # Axial step between consecutive Z slices (µm)
+
+    # Assemble one tidy audit row per confocal stack
+    records.append(
+        {
+            "image_id": parsed["image_id"],
+            "animal_id": parsed.get("animal_id"),
+            "timepoint": parsed.get("timepoint"),
+            "model": parsed.get("model"),
+            "level": parsed.get("level"),
+            "region": parsed.get("region"),
+            "size_mb": meta["size_mb"],
+            "dtype": meta["dtype"],
+            "n_channels": dims["C"],
+            "n_z": dims["Z"],
+            "height_px": dims["Y"],
+            "width_px": dims["X"],
+            "px_xy_um": round(px_x, 5) if px_x else None,
+            "z_step_um": px_z,
+            # Physical field-of-view width = pixels * µm/px
+            "fov_um": round(dims["X"] * px_x, 1) if px_x else None,
+            # Total Z span = (number of intervals) * z_step
+            "z_depth_um": round((dims["Z"] - 1) * px_z, 1) if px_z else None,
+            "channels": ", ".join(meta["channel_names"]),
+        }
+    )
+
+# Store the full cohort audit as a pandas DataFrame for inspection and export
+inventory_df = pd.DataFrame(records)
+inventory_df
+```
+
+::: {.callout-warning}
+### Critical Findings Caught by the Metadata Audit
+Even before plotting a single pixel, auditing the CZI headers reveals **two acquisition differences** that directly shape downstream analysis:
+
+1. **2× Pixel-Size Discrepancy in `Td012_7D_MCAO_L1_Peri.czi`:**
+   - `Td012` has `px_xy_um ≈ 0.078 µm/px` (field of view ≈ `159.7 × 159.7 µm`), whereas the other five stacks have `px_xy_um ≈ 0.039 µm/px` (field of view ≈ `79.9 × 79.9 µm`).
+   - **Decision:** Never report areas in raw pixels (`px²`) or assume a single global scale bar. Every figure and future measurement *must* use each image's own `pixel_size_um` (converting areas to `µm²` and cell counts to densities per `mm²`).
+2. **Variable Z-Stack Depth (`Z = 7`, `8`, or `9` slices):**
+   - `7D` stacks contain 7 optical sections (`12 µm` span), while `14D` stacks contain 8–9 sections (`14–16 µm` span), all with `z_step = 2.0 µm`.
+   - **Decision:** Avoid raw **Sum** Z-projections when comparing intensities between `7D` and `14D`, as thicker stacks would artificially sum more slices. Use **Max Intensity Projection (MIP)** for morphological overview/visualization and **Mean** or **3D voxel-level** measurements for unbiased intensity quantification.
+:::
+
+---
+
+## 4. Dynamic Range & Saturation Check (Raw Intensities)
+
+All images are stored as `uint8` (`0–255`). If detector gain was too high during acquisition, bright structures clip at `255`, making intensity quantification unreliable.
+
+- **`load_confocal_image(path)`** loads the full pixel volume into a canonical 4D NumPy array with axis order **`(C, Z, Y, X)`** so every downstream function knows which axis corresponds to channels and Z-slices.
+- **`plot_channel_histograms(channels_zyx, dtype_max=255.0)`** plots voxel intensities on a **logarithmic Y-axis** (so rare bright foreground voxels remain visible next to millions of dark background voxels), marks the 99th percentile (`P99`), and calculates the exact percentage of saturated voxels (`>= 255`).
+
+::: {.callout-tip}
+### Rule for Scientific Integrity: Display vs. Quantification
+For human eyes on a screen, 8-bit fluorescence channels with low dynamic range (`P99` between `5` and `40` out of `255`) look almost black unless contrast-stretched. Inside `durubal`, `normalize_for_display()` stretches intensities strictly **at plotting time** (between the 1st and 99.5th percentiles) and **never overwrites the raw array** used for quantitative measurements.
+:::
+
+```{python}
+# Select representative 7D and 14D samples configured in config.yaml
+rep_names = cfg.qc.get("representative_samples", [])
+rep_paths = [p for p in input_files if p.name in rep_names] or input_files[:2]
+
+for path in rep_paths:
+    # Load the 4D (C, Z, Y, X) confocal volume together with physical calibration
+    img = load_confocal_image(
+        path,
+        channel_names_override=cfg.channels.get("names_override"),
+    )
+
+    # Map each channel name to its raw 3D (Z, Y, X) volume (un-stretched!)
+    channels_zyx = {name: img.data[i] for i, name in enumerate(img.channel_names)}
+
+    # Plot log-scale intensity distributions and save high-resolution QC PNG
+    fig = plot_channel_histograms(
+        channels_zyx,
+        dtype_max=255.0,
+        title=f"{path.stem} — Raw Intensity Histograms (uint8)",
+        save_path=cfg.paths.qc_dir / f"{path.stem}_histograms.png",
+    )
+    plt.show()
+    plt.close(fig)  # Free matplotlib memory after rendering each figure
+```
+
+---
+
+## 5. Comparing Z-Projection Strategies (Single Slice vs. MIP vs. Mean)
+
+A confocal Z-stack captures fluorescence across multiple focal planes (`Z`). To visualize a 3D volume in 2D, we use two helper functions:
+
+- **`get_channel(img, channel_name)`** safely extracts a single 3D `(Z, Y, X)` channel by its label (here `tdTom-T2`) rather than fragile numeric indices.
+- **`plot_z_projection_comparison(ch_zyx, ...)`** places three representations side by side with identical display normalization and calibrated scale bars:
+  - **Single Mid-Z slice:** Crisp optical sectioning, but misses cellular processes located above or below that plane.
+  - **Max Intensity Projection (MIP):** Keeps the brightest voxel along Z at every `(Y, X)` pixel — ideal for tracing arborized processes and visual QC.
+  - **Mean Intensity Projection:** Averages signal across Z — reduces shot noise and avoids slice-count bias, though fine structures appear softer.
+
+```{python}
+# Load the first representative sample to compare Z-projection methods
+demo_path = rep_paths[0]
+demo_img = load_confocal_image(
+    demo_path,
+    channel_names_override=cfg.channels.get("names_override"),
+)
+
+# Extract the 3D (Z, Y, X) stack for the channel specified in config.yaml (tdTom-T2)
+target_ch = cfg.channels.get("z_comparison_channel", demo_img.channel_names[0])
+ch_zyx = get_channel(demo_img, target_ch)
+
+# Render Mid-Z vs Max (MIP) vs Mean side by side with a calibrated 20 µm scale bar
+fig = plot_z_projection_comparison(
+    ch_zyx,
+    channel_name=target_ch,
+    pixel_size_x_um=demo_img.pixel_size_um.x,
+    scale_bar_um=float(cfg.qc.get("scale_bar_um", 20.0)),
+    title=f"{demo_path.stem} ({target_ch}) — Z-Projection Comparison",
+    save_path=cfg.paths.qc_dir / f"{demo_path.stem}_{target_ch}_z_comparison.png",
+)
+plt.show()
+plt.close(fig)
+```
+
+---
+
+## 6. Multichannel Visual QC Gallery (All 6 Samples)
+
+Now we visualize every stack in the cohort with a uniform, publication-ready layout using **`z_project()`** and **`plot_multichannel_qc()`**:
+
+- **`z_project(img.data, method="max")`** projects all 4 channels simultaneously from `(C, Z, Y, X)` to `(C, Y, X)`.
+- **`plot_multichannel_qc(channels_2d, pixel_size_x_um=...)`** builds:
+  - **Individual grayscale panels** for each fluorophore (`DAPI-T1`, `AF647-T1`, `tdTom-T2`, `AF488-T3`), because grayscale maximizes human contrast perception for spotting artifacts or uneven illumination.
+  - **A colorblind-safe composite merge** (Cyan / Magenta / Yellow / White) instead of traditional red-green merges.
+  - **A per-image calibrated `µm` scale bar** computed from each file's own `pixel_size_um.x` (notice how the `20 µm` bar is half as wide in pixels on `Td012` due to its `2×` wider field of view).
+
+```{python}
+# Read projection and scale-bar settings from config.yaml
+proj_method = cfg.preprocess.get("z_projection", "max")
+scale_bar_um = float(cfg.qc.get("scale_bar_um", 20.0))
+
+# Generate and save a multichannel QC figure for every .czi stack in the cohort
+for path in input_files:
+    # 1. Load calibrated 4D confocal stack (C, Z, Y, X)
+    img = load_confocal_image(
+        path,
+        channel_names_override=cfg.channels.get("names_override"),
+    )
+
+    # 2. Project along Z to obtain 2D (C, Y, X) planes for visualization
+    proj = z_project(img.data, method=proj_method)
+    channels_2d = {name: proj[i] for i, name in enumerate(img.channel_names)}
+
+    # 3. Parse experimental metadata from filename for an informative figure title
+    meta = parse_filename_metadata(path, cfg.filename_pattern)
+    subtitle = (
+        f"{meta['image_id']} | {meta.get('timepoint', '')} | "
+        f"Z={img.num_z_slices} ({proj_method.upper()}) | "
+        f"px={img.pixel_size_um.x:.4f} µm"
+    )
+
+    # 4. Plot individual grayscale channels + Cyan/Magenta/Yellow/White merge + scale bar
+    fig = plot_multichannel_qc(
+        channels_2d,
+        pixel_size_x_um=img.pixel_size_um.x,
+        scale_bar_um=scale_bar_um,
+        title=subtitle,
+        save_path=cfg.paths.qc_dir / f"{meta['image_id']}_multichannel_qc.png",
+    )
+    plt.show()
+    plt.close(fig)
+```
+
+---
+
+## 7. Exporting the Audit Table & Provenance Metadata
+
+Even an exploratory visualization pipeline follows our repository's **data contract** so downstream pipelines and the future statistical repository have full traceability:
+
+- **`export_table()`** writes `image_inventory` in both **`.parquet`** (preserving exact numeric types for Python and R) and **`.csv`** (human-readable).
+- **`write_run_metadata()`** records the exact UTC timestamp, Git commit hash, Python/package versions, `config.yaml` parameters, and input file inventory in `run_metadata.json`.
+- **`write_column_dictionary()`** documents the unit and meaning of every column in `column_dictionary.json`.
+
+```{python}
+# 1. Export the audited cohort inventory table (.parquet + .csv)
+written = export_table(
+    inventory_df,
+    tables_dir=cfg.paths.tables_dir,
+    stem=cfg.extraction.get("table_stem", "image_inventory"),
+    formats=tuple(cfg.extraction.get("formats", ["parquet", "csv"])),
+)
+
+# 2. Record execution provenance (parameters, versions, git commit, input files)
+write_run_metadata(
+    metadata_dir=cfg.paths.metadata_dir,
+    pipeline_id=cfg.pipeline_id,
+    config_dict=cfg.raw,
+    input_files=input_files,
+    repo_root=cfg.paths.repo_root,
+    extra={"n_images_audited": int(len(inventory_df))},
+)
+
+# 3. Document units and definitions for every column in the exported table
+write_column_dictionary(
+    metadata_dir=cfg.paths.metadata_dir,
+    columns={
+        "image_id": {"unit": "string", "description": "Source CZI filename stem"},
+        "animal_id": {"unit": "string", "description": "Subject/mouse identifier"},
+        "timepoint": {"unit": "string", "description": "Experimental timepoint post-MCAO (7D, 14D)"},
+        "model": {"unit": "string", "description": "Injury model (MCAO)"},
+        "level": {"unit": "string", "description": "Anatomical section level (L1)"},
+        "region": {"unit": "string", "description": "Anatomical region of interest (Peri = peri-infarct)"},
+        "n_channels": {"unit": "count", "description": "Number of fluorescence channels"},
+        "n_z": {"unit": "slices", "description": "Number of optical Z-sections in stack"},
+        "px_xy_um": {"unit": "µm/px", "description": "Lateral pixel size in micrometers"},
+        "z_step_um": {"unit": "µm", "description": "Axial spacing between consecutive Z-slices"},
+        "fov_um": {"unit": "µm", "description": "Physical width of field of view"},
+        "z_depth_um": {"unit": "µm", "description": "Total axial span of Z-stack"},
+    },
+)
+
+print("Exported tables:", {k: str(v.name) for k, v in written.items()})
+```
+
+### Key Decisions Carried Forward to Pipeline 02
+1. **Physical normalization is mandatory:** All area and density measurements will use per-image `pixel_size_um` to account for `Td012`'s `2×` wider field of view.
+2. **Channel mapping:** Confirm the biological markers corresponding to `AF647-T1`, `tdTom-T2`, and `AF488-T3` (with `DAPI-T1` as nuclear reference) in the next pipeline's `config.yaml`.
+3. **Quantification strategy:** Use MIP only for visual overlays/2D morphological masks where appropriate, and keep raw un-stretched intensities (and/or 3D/Mean metrics) for cross-timepoint (`7D` vs `14D`) intensity comparisons.

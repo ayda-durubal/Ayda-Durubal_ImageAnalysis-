@@ -1,0 +1,173 @@
+---
+title: "Pipeline Template — Confocal Microscopy Analysis"
+subtitle: "Copy `pipelines/_template/` to start a new scientific exercise"
+author: "Ayda Durubal"
+date: today
+---
+
+## 1. Scientific Objective
+
+Briefly describe the biological question, staining/markers, and what quantitative measurements this pipeline extracts.
+
+## 2. Configuration & Input Discovery
+
+```{python}
+from pathlib import Path
+import pandas as pd
+
+from durubal import (
+    clean_binary_mask,
+    export_table,
+    extract_region_features,
+    inspect_image_metadata,
+    label_instances,
+    load_confocal_image,
+    load_config,
+    parse_filename_metadata,
+    plot_multichannel_qc,
+    plot_segmentation_overlay,
+    subtract_background,
+    threshold_channel,
+    write_column_dictionary,
+    write_run_metadata,
+    z_project,
+)
+
+cfg = load_config(Path("config.yaml"))
+cfg.paths.ensure_output_dirs()
+input_files = cfg.discover_inputs()
+
+print(f"Pipeline ID : {cfg.pipeline_id}")
+print(f"Images found: {len(input_files)}")
+for p in input_files:
+    print(f" - {p.name}")
+```
+
+## 3. Metadata Audit
+
+```{python}
+inventory = []
+for path in input_files:
+    meta = inspect_image_metadata(path)
+    parsed = parse_filename_metadata(path, cfg.filename_pattern)
+    inventory.append(
+        {
+            **parsed,
+            "size_mb": meta["size_mb"],
+            "dims": str(meta["dims"]),
+            "dtype": meta["dtype"],
+            "channels": ", ".join(meta["channel_names"]),
+            "px_x_um": meta["pixel_size_um"]["x"],
+            "px_y_um": meta["pixel_size_um"]["y"],
+            "px_z_um": meta["pixel_size_um"]["z"],
+        }
+    )
+
+inventory_df = pd.DataFrame(inventory)
+inventory_df
+```
+
+## 4. Pipeline Execution & Visual QC
+
+```{python}
+all_tables = []
+
+for path in input_files:
+    img = load_confocal_image(
+        path,
+        channel_names_override=cfg.channels.get("names_override"),
+    )
+    sample_meta = parse_filename_metadata(path, cfg.filename_pattern)
+
+    proj = z_project(img.data, method=cfg.preprocess.get("z_projection", "max"))
+    channels_2d = {name: proj[i] for i, name in enumerate(img.channel_names)}
+
+    seg_ch_key = cfg.channels.get("segmentation_channel", 0)
+    seg_plane = proj[seg_ch_key] if isinstance(seg_ch_key, int) else channels_2d[seg_ch_key]
+
+    bg_cfg = cfg.preprocess.get("background_subtraction", {})
+    if bg_cfg.get("enabled", False):
+        seg_input = subtract_background(
+            seg_plane,
+            method=bg_cfg.get("method", "gaussian"),
+            radius=float(bg_cfg.get("radius", 25.0)),
+        )
+    else:
+        seg_input = seg_plane
+
+    seg_cfg = cfg.segmentation
+    raw_mask, thr = threshold_channel(
+        seg_input,
+        method=seg_cfg.get("method", "otsu"),
+        manual_threshold=seg_cfg.get("manual_threshold"),
+        gaussian_sigma=float(seg_cfg.get("gaussian_sigma", 0.0)),
+    )
+    clean_mask = clean_binary_mask(
+        raw_mask,
+        min_size_px=int(seg_cfg.get("min_size_px", 20)),
+        hole_area_px=int(seg_cfg.get("hole_area_px", 0)),
+    )
+    labels = label_instances(clean_mask, clear_border=bool(seg_cfg.get("clear_border", True)))
+
+    # Quantify on raw (un-stretched) intensity projections
+    df_img = extract_region_features(
+        labels=labels,
+        intensity_channels=channels_2d,
+        pixel_size_um=img.pixel_size_um,
+        sample_metadata={**sample_meta, "threshold_used": thr},
+    )
+    all_tables.append(df_img)
+
+    # Save visual QC figures
+    scale_um = float(cfg.qc.get("scale_bar_um", 50.0))
+    plot_multichannel_qc(
+        channels_2d,
+        pixel_size_x_um=img.pixel_size_um.x,
+        scale_bar_um=scale_um,
+        title=f"{sample_meta['image_id']} — Channels & Merge",
+        save_path=cfg.paths.qc_dir / f"{sample_meta['image_id']}_channels.png",
+    )
+    plot_segmentation_overlay(
+        seg_plane,
+        labels,
+        pixel_size_x_um=img.pixel_size_um.x,
+        scale_bar_um=scale_um,
+        title=f"{sample_meta['image_id']} — Segmentation (n={int(labels.max())})",
+        save_path=cfg.paths.qc_dir / f"{sample_meta['image_id']}_segmentation.png",
+    )
+```
+
+## 5. Export Data Contract (Tables + Provenance)
+
+```{python}
+features_df = pd.concat(all_tables, ignore_index=True) if all_tables else pd.DataFrame()
+
+written_tables = export_table(
+    features_df,
+    tables_dir=cfg.paths.tables_dir,
+    stem=cfg.extraction.get("table_stem", "object_features"),
+    formats=tuple(cfg.extraction.get("formats", ["parquet", "csv"])),
+)
+
+write_run_metadata(
+    metadata_dir=cfg.paths.metadata_dir,
+    pipeline_id=cfg.pipeline_id,
+    config_dict=cfg.raw,
+    input_files=input_files,
+    repo_root=cfg.paths.repo_root,
+    extra={"total_objects": int(len(features_df))},
+)
+
+write_column_dictionary(
+    metadata_dir=cfg.paths.metadata_dir,
+    columns={
+        "image_id": {"unit": "string", "description": "Source image stem identifier"},
+        "object_id": {"unit": "integer", "description": "Segmented object label within image"},
+        "area_px": {"unit": "px^2", "description": "Object area in pixels"},
+        "area_um2": {"unit": "µm^2", "description": "Calibrated object area in square micrometers"},
+        "perimeter_um": {"unit": "µm", "description": "Calibrated object perimeter"},
+    },
+)
+
+features_df.head(10)
+```

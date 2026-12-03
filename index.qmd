@@ -1,0 +1,22 @@
+---
+title: "Scientific Image Analysis & Data Extraction"
+subtitle: "Reproducible confocal microscopy pipelines by Ayda Durubal"
+---
+
+This repository hosts modular, reproducible pipelines for **confocal microscopy image analysis** and **scientific data extraction**.
+
+## Architecture & Scope
+
+To keep image processing cleanly separated from downstream statistical modeling, every pipeline in this repository follows a strict three-stage contract:
+
+1. **Raw Input (Read-Only):** Multichannel confocal stacks (e.g., Zeiss `.czi`, `.ome.tif`) stored locally in `Images/` and excluded from version control.
+2. **Modular Processing (`src/durubal/`):** Reusable Python modules for calibrated I/O (`CZYX`), Z-projections, background subtraction, segmentation, and physical-unit quantification.
+3. **Standardized Output (`outputs/<pipeline_id>/`):**
+   - `tables/`: Tidy feature tables in `.parquet` and `.csv` ready for downstream statistical analysis (in R or Python).
+   - `qc/`: Visual Quality Control overlays (channels, merges, segmentation contours, and `µm` scale bars).
+   - `metadata/`: `run_metadata.json` (parameters, software versions, Git commit, input inventory) and `column_dictionary.json` (units and definitions).
+
+## Available Pipelines
+
+- [**01 — Multichannel Confocal Inspection & Visualization**](pipelines/01_confocal_visualization/index.qmd): Metadata auditing, intensity saturation checks, Z-projection comparison (Single Z vs. MIP vs. Mean), and colorblind-safe multichannel QC across the `7D` and `14D` MCAO peri-infarct cohort.
+- [**02 — Channel-Specific Preprocessing & Multichannel Segmentation**](pipelines/02_preprocessing_and_segmentation/index.qmd): Physical-unit spatial filtering (`µm`/`µm²`), Gaussian background subtraction, visual threshold comparison (`Otsu`, `Li`, `Triangle`, `Yen`), Watershed nuclear instance separation, and 4-channel segmentation QC overlays.

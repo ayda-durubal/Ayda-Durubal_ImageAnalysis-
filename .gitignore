@@ -1,0 +1,37 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Raw scientific data (never push heavy microscopy files to GitHub)
+Images/
+data/raw/*
+!data/raw/.gitkeep
+
+# Heavy intermediate outputs (masks, processed stacks)
+outputs/*/masks/
+outputs/*/intermediate/
+outputs/*/*.tif
+outputs/*/*.tiff
+outputs/*/*.npy
+outputs/*/*.npz
+
+# Quarto build artifacts (keep _freeze/ tracked for reproducible rendering without raw images)
+_site/
+.quarto/
+*_files/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.positron/
+*.log
+
+/.quarto/

@@ -1,0 +1,7 @@
+image_id,animal_id,timepoint,model,level,region,size_mb,dtype,n_channels,n_z,height_px,width_px,px_xy_um,z_step_um,fov_um,z_depth_um,channels
+Td012_7D_MCAO_L1_Peri,Td012,7D,MCAO,L1,Peri,112.43,uint8,4,7,2048,2048,0.07799,2.0,159.7,12.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
+Td016_7D_MCAO_L1_Peri,Td016,7D,MCAO,L1,Peri,112.43,uint8,4,7,2048,2048,0.039,2.0,79.9,12.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
+Td018_7D_MCAO_L1_Peri,Td018,7D,MCAO,L1,Peri,112.44,uint8,4,7,2048,2048,0.039,2.0,79.9,12.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
+Td022_14D_MCAO_L1_Peri,Td022,14D,MCAO,L1,Peri,144.44,uint8,4,9,2048,2048,0.039,2.0,79.9,16.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
+Td025_14D_MCAO_L1_Peri,Td025,14D,MCAO,L1,Peri,128.43,uint8,4,8,2048,2048,0.039,2.0,79.9,14.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
+Td027_14D_MCAO_L1_Peri,Td027,14D,MCAO,L1,Peri,144.44,uint8,4,9,2048,2048,0.039,2.0,79.9,16.0,"DAPI-T1, AF647-T1, tdTom-T2, AF488-T3"
